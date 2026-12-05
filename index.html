@@ -1,0 +1,2581 @@
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import {
+  Sparkles, Plus, Search, MessageSquare, Trash2, Edit3, Check, X,
+  Settings, Sun, Moon, PanelLeftClose, PanelLeft, Send, Square,
+  Paperclip, Image as ImageIcon, FileText, Globe, Code2, BookOpen,
+  Calculator, Feather, Briefcase, FileSearch, Bot, Copy, RotateCcw,
+  Download, ChevronDown, Shield, Cpu, Layers, Terminal, User,
+  LogOut, ExternalLink, AlertCircle, CheckCircle2, Zap, Sliders,
+  Database, Server, Lock, Key, ArrowUpRight, Sparkle
+} from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  signInAnonymously,
+  signInWithCustomToken,
+  onAuthStateChanged,
+  User as FirebaseUser
+} from 'firebase/auth';
+import {
+  getFirestore,
+  collection,
+  doc,
+  setDoc,
+  deleteDoc,
+  onSnapshot
+} from 'firebase/firestore';
+
+// ============================================================================
+// 1. FIREBASE INITIALIZATION & SAFE RUNTIME GUARDS
+// ============================================================================
+declare global {
+  interface Window {
+    __firebase_config?: string;
+    __app_id?: string;
+    __initial_auth_token?: string;
+  }
+}
+
+let db: any = null;
+let auth: any = null;
+const appId = typeof window !== 'undefined' && typeof (window as any).__app_id !== 'undefined'
+  ? (window as any).__app_id
+  : 'omni-bezos-ai-platform';
+
+try {
+  const rawConfig = typeof (window as any).__firebase_config !== 'undefined'
+    ? (window as any).__firebase_config
+    : null;
+  if (rawConfig) {
+    const firebaseConfig = JSON.parse(rawConfig);
+    const app = initializeApp(firebaseConfig);
+    auth = getAuth(app);
+    db = getFirestore(app);
+  }
+} catch (err) {
+  console.warn('Firebase not configured in environment; running with seamless in-memory persistence.', err);
+}
+
+// ============================================================================
+// 2. TYPES, INTERFACES & SPECIALIZED AI MODES CONFIGURATION
+// ============================================================================
+type ModeId =
+  | 'general'
+  | 'tutor'
+  | 'coding'
+  | 'research'
+  | 'math'
+  | 'creative'
+  | 'business'
+  | 'document';
+
+interface AIMode {
+  id: ModeId;
+  name: string;
+  shortName: string;
+  description: string;
+  icon: React.FC<{ className?: string }>;
+  accent: string;
+  badgeBg: string;
+  defaultWebSearch?: boolean;
+  systemPrompt: string;
+  starters: { title: string; prompt: string }[];
+}
+
+interface Attachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  isImage: boolean;
+  base64Data?: string; // raw base64 without prefix for Gemini inlineData
+  previewUrl?: string;
+  extractedText?: string;
+}
+
+interface GroundingSource {
+  uri: string;
+  title: string;
+}
+
+interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: number;
+  attachments?: Attachment[];
+  sources?: GroundingSource[];
+  followUps?: string[];
+  modelUsed?: string;
+  modeUsed?: ModeId;
+  isError?: boolean;
+}
+
+interface Conversation {
+  id: string;
+  title: string;
+  mode: ModeId;
+  messages: ChatMessage[];
+  updatedAt: number;
+  createdAt: number;
+  pinned?: boolean;
+}
+
+interface UserSettings {
+  theme: 'dark' | 'light';
+  model: 'gemini-3-flash-preview' | 'gemini-2.5-pro' | 'custom-openai';
+  responseStyle: 'Concise' | 'Balanced' | 'Detailed' | 'Academic';
+  language: string;
+  webSearchEnabled: boolean;
+  autoFollowUps: boolean;
+  customApiKey: string;
+  customEndpoint: string;
+  customModelName: string;
+  userName: string;
+}
+
+const AI_MODES: AIMode[] = [
+  {
+    id: 'general',
+    name: 'General Assistant',
+    shortName: 'General',
+    description: 'Versatile all-purpose intelligence for complex Q&A, analysis, planning, and daily workflows.',
+    icon: Sparkles,
+    accent: 'text-indigo-400',
+    badgeBg: 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300',
+    systemPrompt: 'You are OMNI AI (BEZOS AI), an elite, all-in-one AI assistant. Provide clear, accurate, well-structured, and deeply insightful responses across every discipline. Use clean Markdown formatting.',
+    starters: [
+      { title: 'Strategic Decision Matrix', prompt: 'Help me build a weighted decision matrix to choose between launching a B2B SaaS product or an AI developer API.' },
+      { title: 'First-Principles Breakdown', prompt: 'Explain quantum error correction from first principles using intuitive analogies and a structured summary.' }
+    ]
+  },
+  {
+    id: 'tutor',
+    name: 'Study Tutor',
+    shortName: 'Tutor',
+    description: 'Socratic academic mentor that simplifies hard concepts, creates quizzes, and builds study plans.',
+    icon: BookOpen,
+    accent: 'text-emerald-400',
+    badgeBg: 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300',
+    systemPrompt: 'You are an expert Study Tutor inside OMNI AI. Break complex subjects into digestible mental models, use relatable analogies, highlight key takeaways, and offer active-recall check-in questions.',
+    starters: [
+      { title: 'Master Neural Networks', prompt: 'Teach me backpropagation and gradient descent step-by-step, then test my understanding with 3 practice questions.' },
+      { title: 'Macroeconomics Crash Course', prompt: 'Explain how central bank interest rate hikes impact inflation, bond yields, and currency exchange rates.' }
+    ]
+  },
+  {
+    id: 'coding',
+    name: 'Coding Assistant',
+    shortName: 'Coding',
+    description: 'Principal full-stack & systems engineer for clean architecture, debugging, optimization, and tests.',
+    icon: Code2,
+    accent: 'text-cyan-400',
+    badgeBg: 'bg-cyan-500/15 border-cyan-500/30 text-cyan-300',
+    systemPrompt: 'You are a Principal Software Architect and Staff Engineer inside OMNI AI. Write production-ready, strongly typed, secure, and well-commented code. Always analyze time/space complexity and edge cases.',
+    starters: [
+      { title: 'Token-Bucket Rate Limiter', prompt: 'Write a production-grade TypeScript Redis token-bucket rate limiter middleware with sliding window fallback and unit tests.' },
+      { title: 'Debug Async Race Condition', prompt: 'Explain common React useEffect race conditions during rapid search queries and write a clean AbortController hook.' }
+    ]
+  },
+  {
+    id: 'research',
+    name: 'Research Assistant',
+    shortName: 'Research',
+    description: 'Deep investigative analyst with live Google Search grounding, synthesis, and source citations.',
+    icon: Globe,
+    accent: 'text-blue-400',
+    badgeBg: 'bg-blue-500/15 border-blue-500/30 text-blue-300',
+    defaultWebSearch: true,
+    systemPrompt: 'You are a Senior Research Analyst inside OMNI AI. Synthesize verifiable facts, compare multiple viewpoints objectively, structure findings with executive summaries, and cite sources accurately.',
+    starters: [
+      { title: 'Latest AI Model Benchmarks', prompt: 'Research the latest frontier LLM reasoning and coding benchmarks and summarize key architectural trends.' },
+      { title: 'Global Clean Energy Grid', prompt: 'Analyze current breakthroughs in grid-scale battery storage and solid-state batteries with recent industry milestones.' }
+    ]
+  },
+  {
+    id: 'math',
+    name: 'Mathematics Assistant',
+    shortName: 'Math',
+    description: 'Rigorous symbolic and step-by-step solver for calculus, linear algebra, probability, and proofs.',
+    icon: Calculator,
+    accent: 'text-amber-400',
+    badgeBg: 'bg-amber-500/15 border-amber-500/30 text-amber-300',
+    systemPrompt: 'You are a Mathematics Professor and Quantitative Problem Solver inside OMNI AI. Solve problems rigorously step-by-step, clearly state theorems/identities used, show intermediate algebraic steps, and verify the final answer.',
+    starters: [
+      { title: 'Solve Differential Equation', prompt: 'Solve the second-order linear ODE: y\'\' - 4y\' + 4y = e^(2x) step-by-step using undetermined coefficients.' },
+      { title: 'Bayesian Probability Puzzle', prompt: 'A diagnostic test has 99% sensitivity and 98% specificity for a condition affecting 0.5% of the population. Compute the exact PPV using Bayes theorem.' }
+    ]
+  },
+  {
+    id: 'creative',
+    name: 'Creative Writer',
+    shortName: 'Creative',
+    description: 'Evocative storyteller, copywriter, and narrative designer with rich voice and stylistic range.',
+    icon: Feather,
+    accent: 'text-fuchsia-400',
+    badgeBg: 'bg-fuchsia-500/15 border-fuchsia-500/30 text-fuchsia-300',
+    systemPrompt: 'You are an acclaimed Creative Director and Author inside OMNI AI. Craft vivid imagery, compelling narrative arcs, sharp dialogue, and emotionally resonant prose tailored to the user\'s desired tone.',
+    starters: [
+      { title: 'Sci-Fi Opening Scene', prompt: 'Write an atmospheric opening scene for a hard sci-fi novel set aboard an orbital elevator station during a solar storm.' },
+      { title: 'Brand Manifesto Copy', prompt: 'Craft a bold, minimalist product launch manifesto for an AI workspace designed for builders and polymaths.' }
+    ]
+  },
+  {
+    id: 'business',
+    name: 'Business Assistant',
+    shortName: 'Business',
+    description: 'Executive strategist for GTM plans, financial modeling, pitch decks, memos, and negotiations.',
+    icon: Briefcase,
+    accent: 'text-rose-400',
+    badgeBg: 'bg-rose-500/15 border-rose-500/30 text-rose-300',
+    systemPrompt: 'You are a Fortune 500 Strategy Consultant and Startup Operator inside OMNI AI. Deliver actionable frameworks, unit economics insights, crisp executive memos, and high-leverage growth strategies.',
+    starters: [
+      { title: 'Enterprise SaaS GTM Plan', prompt: 'Create a 90-day Go-To-Market playbook for an AI compliance platform targeting mid-market fintech companies.' },
+      { title: 'Board Update Memo', prompt: 'Draft a crisp, metric-driven quarterly investor & board update memo highlighting ARR growth, NRR, and Q3 priorities.' }
+    ]
+  },
+  {
+    id: 'document',
+    name: 'Document Analyst',
+    shortName: 'Documents',
+    description: 'High-precision extraction, summarization, clause review, and data synthesis for uploaded files.',
+    icon: FileSearch,
+    accent: 'text-teal-400',
+    badgeBg: 'bg-teal-500/15 border-teal-500/30 text-teal-300',
+    systemPrompt: 'You are a Forensic Document & Data Analyst inside OMNI AI. Carefully inspect attached documents, images, tables, or pasted text. Extract structured insights, flag anomalies or risks, and cite exact sections.',
+    starters: [
+      { title: 'Contract Risk Audit', prompt: 'Upload a contract or paste clauses here, and I will extract key obligations, liability caps, termination triggers, and red flags.' },
+      { title: 'CSV / Dataset Insights', prompt: 'Paste raw CSV rows or upload a data file to get statistical summaries, trend anomalies, and executive takeaways.' }
+    ]
+  }
+];
+
+const DEFAULT_SETTINGS: UserSettings = {
+  theme: 'dark',
+  model: 'gemini-3-flash-preview',
+  responseStyle: 'Balanced',
+  language: 'English',
+  webSearchEnabled: false,
+  autoFollowUps: true,
+  customApiKey: '',
+  customEndpoint: 'https://api.openai.com/v1/chat/completions',
+  customModelName: 'gpt-4o',
+  userName: 'Executive Builder'
+};
+
+const LANGUAGES = [
+  'English', 'Spanish', 'French', 'German', 'Portuguese',
+  'Japanese', 'Korean', 'Mandarin Chinese', 'Arabic', 'Hindi'
+];
+
+// ============================================================================
+// 3. GEMINI API CLIENT WITH STREAMING / RETRY / GROUNDING / FOLLOW-UPS
+// ============================================================================
+async function callGeminiWithRetry(
+  url: string,
+  payload: any,
+  signal: AbortSignal,
+  maxRetries = 3
+): Promise<any> {
+  let attempt = 0;
+  while (attempt <= maxRetries) {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal
+      });
+      if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        if ((response.status === 429 || response.status >= 500) && attempt < maxRetries) {
+          const delay = Math.pow(2, attempt) * 1000;
+          await new Promise((res) => setTimeout(res, delay));
+          attempt++;
+          continue;
+        }
+        throw new Error(`API Error (${response.status}): ${errText || response.statusText}`);
+      }
+      return await response.json();
+    } catch (error: any) {
+      if (error.name === 'AbortError') throw error;
+      if (attempt >= maxRetries) throw error;
+      const delay = Math.pow(2, attempt) * 1000;
+      await new Promise((res) => setTimeout(res, delay));
+      attempt++;
+    }
+  }
+}
+
+async function generateFollowUpSuggestions(
+  userPrompt: string,
+  assistantReply: string,
+  apiKey: string
+): Promise<string[]> {
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+    const payload = {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `Based on this conversation exchange, generate 3 concise, high-value follow-up questions the user might ask next (max 10 words each).\n\nUser: ${userPrompt.slice(0, 600)}\nAssistant: ${assistantReply.slice(0, 900)}`
+            }
+          ]
+        }
+      ],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: 'ARRAY',
+          items: { type: 'STRING' }
+        }
+      }
+    };
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawJson) return [];
+    const parsed = JSON.parse(rawJson);
+    return Array.isArray(parsed) ? parsed.slice(0, 3) : [];
+  } catch {
+    return [];
+  }
+}
+
+// ============================================================================
+// 4. RICH MARKDOWN & SYNTAX-HIGHLIGHTED CODE RENDERER
+// ============================================================================
+const CodeBlock: React.FC<{ language: string; code: string; isDark: boolean }> = ({
+  language,
+  code,
+  isDark
+}) => {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div
+      className={`my-3.5 rounded-xl overflow-hidden border ${
+        isDark
+          ? 'bg-[#0b0f19] border-slate-800/90 shadow-lg'
+          : 'bg-slate-900 border-slate-300 shadow-md'
+      }`}
+    >
+      <div className="flex items-center justify-between px-4 py-2 bg-slate-800/80 border-b border-slate-700/70 text-xs text-slate-300">
+        <div className="flex items-center gap-2">
+          <span className="flex gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-rose-500/80" />
+            <span className="w-2.5 h-2.5 rounded-full bg-amber-500/80" />
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500/80" />
+          </span>
+          <span className="font-mono uppercase tracking-wider text-[11px] text-cyan-300 ml-1.5">
+            {language || 'code'}
+          </span>
+        </div>
+        <button
+          onClick={handleCopy}
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-700/70 hover:bg-slate-600 text-slate-200 transition-colors"
+          title="Copy code"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="text-emerald-300">Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3.5 h-3.5" />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="p-4 overflow-x-auto text-[13px] leading-relaxed font-mono text-slate-100">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+};
+
+function renderInlineFormatting(text: string): React.ReactNode[] {
+  // Splits bold (**...**), inline code (`...`), and links ([text](url))
+  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  const parts = text.split(tokenRegex);
+
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return (
+        <strong key={idx} className="font-semibold text-inherit">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`')) {
+      return (
+        <code
+          key={idx}
+          className="px-1.5 py-0.5 mx-0.5 rounded-md font-mono text-[0.86em] bg-indigo-500/15 text-indigo-400 border border-indigo-500/20"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    const linkMatch = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+    if (linkMatch) {
+      return (
+        <a
+          key={idx}
+          href={linkMatch[2]}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-cyan-400 underline hover:text-cyan-300 inline-flex items-center gap-0.5"
+        >
+          {linkMatch[1]}
+          <ExternalLink className="w-3 h-3" />
+        </a>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+const MarkdownRenderer: React.FC<{ content: string; isDark: boolean }> = ({
+  content,
+  isDark
+}) => {
+  // Split content by fenced code blocks ```lang ... ```
+  const blocks = useMemo(() => {
+    const regex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+    const result: { type: 'text' | 'code'; content: string; lang?: string }[] = [];
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+
+    while ((match = regex.exec(content)) !== null) {
+      if (match.index > lastIndex) {
+        result.push({ type: 'text', content: content.slice(lastIndex, match.index) });
+      }
+      result.push({ type: 'code', lang: match[1], content: match[2].replace(/\n$/, '') });
+      lastIndex = regex.lastIndex;
+    }
+    if (lastIndex < content.length) {
+      result.push({ type: 'text', content: content.slice(lastIndex) });
+    }
+    return result;
+  }, [content]);
+
+  return (
+    <div className="space-y-2.5 text-[15px] leading-7 break-words">
+      {blocks.map((block, bIdx) => {
+        if (block.type === 'code') {
+          return (
+            <CodeBlock
+              key={bIdx}
+              language={block.lang || 'text'}
+              code={block.content}
+              isDark={isDark}
+            />
+          );
+        }
+
+        // Parse lines for headings, tables, blockquotes, lists, and paragraphs
+        const lines = block.content.split('\n');
+        const elements: React.ReactNode[] = [];
+        let i = 0;
+
+        while (i < lines.length) {
+          const line = lines[i];
+          const trimmed = line.trim();
+
+          if (!trimmed) {
+            i++;
+            continue;
+          }
+
+          // Markdown Table detection
+          if (
+            trimmed.startsWith('|') &&
+            i + 1 < lines.length &&
+            lines[i + 1].trim().startsWith('|') &&
+            lines[i + 1].includes('-')
+          ) {
+            const tableLines: string[] = [];
+            while (i < lines.length && lines[i].trim().startsWith('|')) {
+              tableLines.push(lines[i].trim());
+              i++;
+            }
+            const headers = tableLines[0]
+              .split('|')
+              .filter((c) => c.trim() !== '')
+              .map((c) => c.trim());
+            const rows = tableLines.slice(2).map((row) =>
+              row
+                .split('|')
+                .filter((c) => c.trim() !== '')
+                .map((c) => c.trim())
+            );
+
+            elements.push(
+              <div
+                key={`tbl-${i}`}
+                className={`my-3 overflow-x-auto rounded-xl border ${
+                  isDark ? 'border-slate-800 bg-slate-900/50' : 'border-slate-200 bg-white'
+                }`}
+              >
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr
+                      className={
+                        isDark
+                          ? 'bg-slate-800/80 text-slate-200 border-b border-slate-700'
+                          : 'bg-slate-100 text-slate-800 border-b border-slate-200'
+                      }
+                    >
+                      {headers.map((h, hIdx) => (
+                        <th key={hIdx} className="px-4 py-2.5 font-semibold">
+                          {renderInlineFormatting(h)}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((r, rIdx) => (
+                      <tr
+                        key={rIdx}
+                        className={`border-b last:border-b-0 ${
+                          isDark ? 'border-slate-800/70' : 'border-slate-100'
+                        }`}
+                      >
+                        {r.map((cell, cIdx) => (
+                          <td key={cIdx} className="px-4 py-2.5">
+                            {renderInlineFormatting(cell)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+            continue;
+          }
+
+          // Headings
+          if (trimmed.startsWith('### ')) {
+            elements.push(
+              <h3 key={`h3-${i}`} className="text-base font-bold mt-4 mb-1 tracking-tight">
+                {renderInlineFormatting(trimmed.slice(4))}
+              </h3>
+            );
+            i++;
+            continue;
+          }
+          if (trimmed.startsWith('## ')) {
+            elements.push(
+              <h2 key={`h2-${i}`} className="text-lg font-bold mt-5 mb-1.5 tracking-tight">
+                {renderInlineFormatting(trimmed.slice(3))}
+              </h2>
+            );
+            i++;
+            continue;
+          }
+          if (trimmed.startsWith('# ')) {
+            elements.push(
+              <h1 key={`h1-${i}`} className="text-xl font-extrabold mt-5 mb-2 tracking-tight">
+                {renderInlineFormatting(trimmed.slice(2))}
+              </h1>
+            );
+            i++;
+            continue;
+          }
+
+          // Blockquote
+          if (trimmed.startsWith('> ')) {
+            elements.push(
+              <blockquote
+                key={`bq-${i}`}
+                className={`pl-4 py-1 my-2 border-l-4 border-indigo-500 italic ${
+                  isDark ? 'text-slate-300 bg-indigo-500/5' : 'text-slate-600 bg-indigo-50/60'
+                } rounded-r-lg`}
+              >
+                {renderInlineFormatting(trimmed.slice(2))}
+              </blockquote>
+            );
+            i++;
+            continue;
+          }
+
+          // Unordered List
+          if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+            const listItems: string[] = [];
+            while (
+              i < lines.length &&
+              (lines[i].trim().startsWith('- ') || lines[i].trim().startsWith('* '))
+            ) {
+              listItems.push(lines[i].trim().slice(2));
+              i++;
+            }
+            elements.push(
+              <ul key={`ul-${i}`} className="list-disc pl-6 space-y-1.5 my-2">
+                {listItems.map((item, idx) => (
+                  <li key={idx}>{renderInlineFormatting(item)}</li>
+                ))}
+              </ul>
+            );
+            continue;
+          }
+
+          // Ordered List
+          if (/^\d+\.\s/.test(trimmed)) {
+            const listItems: string[] = [];
+            while (i < lines.length && /^\d+\.\s/.test(lines[i].trim())) {
+              listItems.push(lines[i].trim().replace(/^\d+\.\s/, ''));
+              i++;
+            }
+            elements.push(
+              <ol key={`ol-${i}`} className="list-decimal pl-6 space-y-1.5 my-2">
+                {listItems.map((item, idx) => (
+                  <li key={idx}>{renderInlineFormatting(item)}</li>
+                ))}
+              </ol>
+            );
+            continue;
+          }
+
+          // Standard Paragraph
+          elements.push(
+            <p key={`p-${i}`} className="leading-7">
+              {renderInlineFormatting(trimmed)}
+            </p>
+          );
+          i++;
+        }
+
+        return <div key={bIdx}>{elements}</div>;
+      })}
+    </div>
+  );
+};
+
+// ============================================================================
+// 5. FULL-STACK ARCHITECTURE & DEPLOYMENT BLUEPRINT MODAL
+// ============================================================================
+const ArchitectureModal: React.FC<{
+  isOpen: boolean;
+  onClose: () => void;
+  isDark: boolean;
+}> = ({ isOpen, onClose, isDark }) => {
+  const [activeTab, setActiveTab] = useState<'structure' | 'backend' | 'prisma' | 'env'>('structure');
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  if (!isOpen) return null;
+
+  const snippets: Record<string, { title: string; code: string }> = {
+    structure: {
+      title: 'Production Monorepo & Full-Stack Architecture',
+      code: `omni-bezos-ai/
+├── apps/
+│   └── web/                          # Next.js 15 (App Router) + TypeScript + Tailwind
+│       ├── src/
+│       │   ├── app/
+│       │   │   ├── api/
+│       │   │   │   ├── chat/route.ts         # Streaming SSE AI Gateway + Rate Limiter
+│       │   │   │   ├── upload/route.ts       # Secure PDF/DOCX/PPTX/TXT Parser
+│       │   │   │   └── conversations/route.ts# Authenticated CRUD + Search
+│       │   │   ├── dashboard/page.tsx        # OMNI AI Workspace UI
+│       │   │   └── layout.tsx
+│       │   ├── lib/
+│       │   │   ├── ai/providers.ts           # Modular Gemini / OpenAI / Anthropic Router
+│       │   │   ├── security/rate-limit.ts    # Upstash Redis Sliding-Window Limiter
+│       │   │   ├── security/validator.ts     # Zod Schema + Sanitization Guards
+│       │   │   └── db/prisma.ts              # PostgreSQL Connection Pool
+│       └── prisma/
+│           └── schema.prisma                 # Users, Conversations, Messages, Preferences
+└── .env.example                              # Server-only Secret Configuration`
+    },
+    backend: {
+      title: 'src/app/api/chat/route.ts — Secure Rate-Limited Multi-Provider API Route',
+      code: `import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { GoogleGenAI } from '@google/genai';
+
+const ChatRequestSchema = z.object({
+  conversationId: z.string().uuid(),
+  mode: z.enum(['general', 'tutor', 'coding', 'research', 'math', 'creative', 'business', 'document']),
+  provider: z.enum(['gemini', 'openai']).default('gemini'),
+  model: z.string().default('gemini-3-flash-preview'),
+  webSearch: z.boolean().default(false),
+  messages: z.array(z.object({
+    role: z.enum(['user', 'assistant']),
+    content: z.string().max(32000)
+  })).min(1)
+});
+
+// In-memory sliding window rate limiter (swap with Upstash Redis in multi-node prod)
+const rateMap = new Map<string, { count: number; resetAt: number }>();
+
+export async function POST(req: NextRequest) {
+  const ip = req.headers.get('x-forwarded-for') ?? 'anonymous';
+  const now = Date.now();
+  const entry = rateMap.get(ip) ?? { count: 0, resetAt: now + 60_000 };
+  if (now > entry.resetAt) { entry.count = 0; entry.resetAt = now + 60_000; }
+  if (++entry.count > 30) {
+    return NextResponse.json({ error: 'Rate limit exceeded (30 req/min)' }, { status: 429 });
+  }
+  rateMap.set(ip, entry);
+
+  const parsed = ChatRequestSchema.safeParse(await req.json());
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+  }
+
+  // Server-side API keys are NEVER exposed to the browser bundle
+  const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
+  const response = await ai.models.generateContent({
+    model: parsed.data.model,
+    contents: parsed.data.messages.map(m => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: m.content }]
+    })),
+    config: {
+      tools: parsed.data.webSearch ? [{ googleSearch: {} }] : undefined
+    }
+  });
+
+  return NextResponse.json({ text: response.text });
+}`
+    },
+    prisma: {
+      title: 'prisma/schema.prisma — PostgreSQL Persistence Schema',
+      code: `datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id            String         @id @default(cuid())
+  email         String         @unique
+  name          String?
+  passwordHash  String?
+  preferences   Json           @default("{}")
+  conversations Conversation[]
+  createdAt     DateTime       @default(now())
+}
+
+model Conversation {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  mode      String    @default("general")
+  pinned    Boolean   @default(false)
+  messages  Message[]
+  updatedAt DateTime  @updatedAt
+  createdAt DateTime  @default(now())
+
+  @@index([userId, updatedAt])
+}
+
+model Message {
+  id             String       @id @default(uuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           String
+  content        String       @db.Text
+  metadata       Json?
+  createdAt      DateTime     @default(now())
+}`
+    },
+    env: {
+      title: '.env.example — Environment & Security Setup Guide',
+      code: `# 1. Primary AI Model Provider (Server-Side Only)
+GEMINI_API_KEY="AIzaSyYourServerSideGeminiKey"
+
+# 2. Optional Secondary Providers (Modular Provider Adapter)
+OPENAI_API_KEY="sk-your-openai-key"
+ANTHROPIC_API_KEY="sk-ant-your-anthropic-key"
+
+# 3. PostgreSQL Database & Auth Secret
+DATABASE_URL="postgresql://postgres:password@localhost:5432/omni_ai?schema=public"
+NEXTAUTH_SECRET="generate-a-32-byte-cryptographic-random-secret"
+NEXTAUTH_URL="http://localhost:3000"
+
+# 4. Distributed Rate Limiting (Optional)
+UPSTASH_REDIS_REST_URL="https://your-redis.upstash.io"
+UPSTASH_REDIS_REST_TOKEN="your-upstash-token"`
+    }
+  };
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(snippets[activeTab].code);
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 2000);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+      <div
+        className={`w-full max-w-4xl max-h-[88vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden ${
+          isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+        }`}
+      >
+        <div className={`flex items-center justify-between px-6 py-4 border-b ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-xl bg-indigo-500/15 text-indigo-400 border border-indigo-500/30">
+              <Server className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-bold text-lg">System Architecture & Standalone Deployment Blueprint</h2>
+              <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                Production Next.js + PostgreSQL + Prisma + Rate-Limited Multi-Provider Gateway
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className={`p-2 rounded-lg transition-colors ${isDark ? 'hover:bg-slate-800 text-slate-400' : 'hover:bg-slate-100 text-slate-600'}`}
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className={`flex flex-wrap gap-2 px-6 py-3 border-b ${isDark ? 'border-slate-800 bg-slate-950/50' : 'border-slate-200 bg-slate-50'}`}>
+          {[
+            { id: 'structure', label: 'Project Structure', icon: Layers },
+            { id: 'backend', label: 'API Gateway & Security', icon: Shield },
+            { id: 'prisma', label: 'PostgreSQL Schema', icon: Database },
+            { id: 'env', label: '.env Configuration', icon: Key }
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id as any)}
+                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                  active
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : isDark
+                    ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="p-6 overflow-y-auto flex-1 space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-mono font-semibold text-indigo-400">
+              {snippets[activeTab].title}
+            </span>
+            <button
+              onClick={handleCopy}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white transition-colors"
+            >
+              {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedCode ? 'Copied Snippet' : 'Copy Code'}
+            </button>
+          </div>
+          <pre className="p-4 rounded-xl bg-[#090d16] text-slate-100 border border-slate-800 overflow-x-auto text-xs font-mono leading-relaxed">
+            <code>{snippets[activeTab].code}</code>
+          </pre>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// 6. SETTINGS & PERSONALIZATION MODAL
+// ============================================================================
+const SettingsModal: React.FC<{
+  isOpen: boolean;
+  onClose: () => void;
+  settings: UserSettings;
+  onUpdateSettings: (updated: Partial<UserSettings>) => void;
+  user: FirebaseUser | null;
+}> = ({ isOpen, onClose, settings, onUpdateSettings, user }) => {
+  if (!isOpen) return null;
+  const isDark = settings.theme === 'dark';
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+      <div
+        className={`w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden ${
+          isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+        }`}
+      >
+        <div className={`flex items-center justify-between px-6 py-4 border-b ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+          <div className="flex items-center gap-2.5">
+            <Sliders className="w-5 h-5 text-indigo-400" />
+            <h2 className="font-bold text-lg">OMNI AI Preferences & Provider Config</h2>
+          </div>
+          <button
+            onClick={onClose}
+            className={`p-2 rounded-lg ${isDark ? 'hover:bg-slate-800 text-slate-400' : 'hover:bg-slate-100 text-slate-600'}`}
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 overflow-y-auto space-y-6">
+          {/* Account & Profile */}
+          <div className={`p-4 rounded-xl border ${isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
+                Workspace Identity & Cloud Sync
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                <CheckCircle2 className="w-3 h-3" />
+                {user ? 'Cloud Synced' : 'Local Session Active'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium mb-1 opacity-80">Display Name</label>
+                <input
+                  type="text"
+                  value={settings.userName}
+                  onChange={(e) => onUpdateSettings({ userName: e.target.value })}
+                  className={`w-full px-3 py-2 rounded-lg border text-sm outline-none focus:ring-2 focus:ring-indigo-500 ${
+                    isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                  }`}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1 opacity-80">Session ID</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={user?.uid || 'guest-workspace-session'}
+                  className={`w-full px-3 py-2 rounded-lg border text-xs font-mono opacity-75 ${
+                    isDark ? 'bg-slate-900 border-slate-800 text-slate-400' : 'bg-slate-100 border-slate-200 text-slate-600'
+                  }`}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Appearance & Response Personalization */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wider opacity-75 mb-2">
+                Interface Theme
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {(['dark', 'light'] as const).map((t) => (
+                  <button
+                    key={t}
+                    onClick={() => onUpdateSettings({ theme: t })}
+                    className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-sm font-medium capitalize transition-all ${
+                      settings.theme === t
+                        ? 'bg-indigo-600 border-indigo-500 text-white shadow-sm'
+                        : isDark
+                        ? 'bg-slate-800/60 border-slate-700 text-slate-300 hover:bg-slate-800'
+                        : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {t === 'dark' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+                    {t} Mode
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wider opacity-75 mb-2">
+                Response Language
+              </label>
+              <select
+                value={settings.language}
+                onChange={(e) => onUpdateSettings({ language: e.target.value })}
+                className={`w-full px-3 py-2.5 rounded-xl border text-sm outline-none focus:ring-2 focus:ring-indigo-500 ${
+                  isDark ? 'bg-slate-800 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                }`}
+              >
+                {LANGUAGES.map((lang) => (
+                  <option key={lang} value={lang}>
+                    {lang}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Response Style */}
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider opacity-75 mb-2">
+              Default Response Depth & Tone
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {(['Concise', 'Balanced', 'Detailed', 'Academic'] as const).map((style) => (
+                <button
+                  key={style}
+                  onClick={() => onUpdateSettings({ responseStyle: style })}
+                  className={`py-2 px-3 rounded-xl border text-xs font-semibold transition-all ${
+                    settings.responseStyle === style
+                      ? 'bg-indigo-600 border-indigo-500 text-white'
+                      : isDark
+                      ? 'bg-slate-800/60 border-slate-700 text-slate-300 hover:bg-slate-800'
+                      : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {style}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Toggles */}
+          <div className="space-y-3">
+            <label className="flex items-center justify-between p-3 rounded-xl border cursor-pointer border-slate-700/50">
+              <div>
+                <div className="text-sm font-medium">Live Google Search Grounding</div>
+                <div className="text-xs opacity-70">Ground answers with real-time web search & citations</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.webSearchEnabled}
+                onChange={(e) => onUpdateSettings({ webSearchEnabled: e.target.checked })}
+                className="w-4 h-4 accent-indigo-600"
+              />
+            </label>
+
+            <label className="flex items-center justify-between p-3 rounded-xl border cursor-pointer border-slate-700/50">
+              <div>
+                <div className="text-sm font-medium">Smart Follow-up Question Chips</div>
+                <div className="text-xs opacity-70">Automatically suggest 3 next-step prompts after every reply</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.autoFollowUps}
+                onChange={(e) => onUpdateSettings({ autoFollowUps: e.target.checked })}
+                className="w-4 h-4 accent-indigo-600"
+              />
+            </label>
+          </div>
+
+          {/* Modular Provider Configuration */}
+          <div className={`p-4 rounded-xl border space-y-3 ${isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-cyan-400">
+              <Cpu className="w-4 h-4" />
+              Modular AI Provider Routing
+            </div>
+            <p className="text-xs opacity-75">
+              Gemini 3 Flash Preview and Gemini 2.5 Pro work out-of-the-box via built-in runtime credentials. You may also connect an OpenAI-compatible endpoint below.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div>
+                <label className="block text-xs font-medium mb-1 opacity-80">Custom OpenAI-Compatible Endpoint</label>
+                <input
+                  type="text"
+                  value={settings.customEndpoint}
+                  onChange={(e) => onUpdateSettings({ customEndpoint: e.target.value })}
+                  placeholder="https://api.openai.com/v1/chat/completions"
+                  className={`w-full px-3 py-2 rounded-lg border text-xs font-mono ${
+                    isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-300 text-slate-800'
+                  }`}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1 opacity-80">Custom Model Name</label>
+                <input
+                  type="text"
+                  value={settings.customModelName}
+                  onChange={(e) => onUpdateSettings({ customModelName: e.target.value })}
+                  placeholder="gpt-4o"
+                  className={`w-full px-3 py-2 rounded-lg border text-xs font-mono ${
+                    isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-300 text-slate-800'
+                  }`}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1 opacity-80">
+                Optional Custom Provider Bearer Key (Session Memory Only — Never Persisted to DB)
+              </label>
+              <input
+                type="password"
+                value={settings.customApiKey}
+                onChange={(e) => onUpdateSettings({ customApiKey: e.target.value })}
+                placeholder="sk-..."
+                className={`w-full px-3 py-2 rounded-lg border text-xs font-mono ${
+                  isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-300 text-slate-800'
+                }`}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className={`px-6 py-3.5 border-t flex justify-end ${isDark ? 'border-slate-800 bg-slate-950/40' : 'border-slate-200 bg-slate-50'}`}>
+          <button
+            onClick={onClose}
+            className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition-colors"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// 7. MAIN OMNI AI (BEZOS AI) WORKSPACE APPLICATION
+// ============================================================================
+export default function App() {
+  const [user, setUser] = useState<FirebaseUser | null>(null);
+  const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activeConvId, setActiveConvId] = useState<string>('');
+  const [selectedMode, setSelectedMode] = useState<ModeId>('general');
+
+  // UI States
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState<string>('');
+  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const [isArchModalOpen, setIsArchModalOpen] = useState<boolean>(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  // Composer & Generation States
+  const [inputText, setInputText] = useState<string>('');
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState<string>('');
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const streamIntervalRef = useRef<number | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const isDark = settings.theme === 'dark';
+
+  const triggerToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(null), 3200);
+  };
+
+  // Responsive initial sidebar state
+  useEffect(() => {
+    if (window.innerWidth < 768) {
+      setSidebarOpen(false);
+    }
+  }, []);
+
+  // Firebase Auth Initialization (Rule 3: Auth before queries)
+  useEffect(() => {
+    if (!auth) return;
+    const initAuth = async () => {
+      try {
+        if (typeof (window as any).__initial_auth_token !== 'undefined' && (window as any).__initial_auth_token) {
+          await signInWithCustomToken(auth, (window as any).__initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.warn('Auth fallback to guest session:', err);
+      }
+    };
+    initAuth();
+    const unsub = onAuthStateChanged(auth, (u) => setUser(u));
+    return () => unsub();
+  }, []);
+
+  // Firestore Real-Time Sync for Conversations & Settings
+  useEffect(() => {
+    if (!db || !user) return;
+
+    const convCol = collection(db, 'artifacts', appId, 'users', user.uid, 'conversations');
+    const unsubConvs = onSnapshot(
+      convCol,
+      (snapshot) => {
+        const loaded: Conversation[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data();
+          if (data && data.id) {
+            loaded.push({
+              ...data,
+              messages: typeof data.messagesJson === 'string' ? JSON.parse(data.messagesJson) : data.messages || []
+            } as Conversation);
+          }
+        });
+        loaded.sort((a, b) => b.updatedAt - a.updatedAt);
+        if (loaded.length > 0) {
+          setConversations(loaded);
+          setActiveConvId((prev) => prev || loaded[0].id);
+        }
+      },
+      (err) => {
+        console.warn('Firestore conversations listener warning:', err);
+      }
+    );
+
+    const prefDoc = doc(db, 'artifacts', appId, 'users', user.uid, 'preferences', 'main');
+    const unsubPrefs = onSnapshot(
+      prefDoc,
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          setSettings((prev) => ({
+            ...prev,
+            ...data,
+            customApiKey: prev.customApiKey // keep secret key in memory only
+          }));
+        }
+      },
+      (err) => console.warn('Firestore preferences listener warning:', err)
+    );
+
+    return () => {
+      unsubConvs();
+      unsubPrefs();
+    };
+  }, [user]);
+
+  // Persist conversation helper
+  const saveConversationToCloud = async (conv: Conversation) => {
+    if (!db || !user) return;
+    try {
+      const sanitizedMessages = conv.messages.map((m) => ({
+        ...m,
+        // Strip heavy raw base64 previews from Firestore doc to stay well within 1MB doc limit
+        attachments: m.attachments?.map(({ base64Data, previewUrl, ...rest }) => rest)
+      }));
+      const ref = doc(db, 'artifacts', appId, 'users', user.uid, 'conversations', conv.id);
+      await setDoc(ref, {
+        id: conv.id,
+        title: conv.title,
+        mode: conv.mode,
+        updatedAt: conv.updatedAt,
+        createdAt: conv.createdAt,
+        pinned: !!conv.pinned,
+        messagesJson: JSON.stringify(sanitizedMessages)
+      });
+    } catch (err) {
+      console.warn('Cloud sync skipped:', err);
+    }
+  };
+
+  // Update settings & sync to Firestore
+  const handleUpdateSettings = async (updated: Partial<UserSettings>) => {
+    const next = { ...settings, ...updated };
+    setSettings(next);
+    if (db && user) {
+      try {
+        const { customApiKey, ...safePrefs } = next;
+        const prefRef = doc(db, 'artifacts', appId, 'users', user.uid, 'preferences', 'main');
+        await setDoc(prefRef, safePrefs, { merge: true });
+      } catch (err) {
+        console.warn('Failed to sync preferences:', err);
+      }
+    }
+  };
+
+  const activeConversation = useMemo(
+    () => conversations.find((c) => c.id === activeConvId) || null,
+    [conversations, activeConvId]
+  );
+
+  const currentModeObj = useMemo(
+    () => AI_MODES.find((m) => m.id === selectedMode) || AI_MODES[0],
+    [selectedMode]
+  );
+
+  // Auto-scroll chat
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeConversation?.messages.length, isGenerating]);
+
+  // Create New Chat
+  const handleNewChat = (modeOverride?: ModeId) => {
+    if (isGenerating) handleStopGeneration();
+    const targetMode = modeOverride || selectedMode;
+    const newConv: Conversation = {
+      id: crypto.randomUUID(),
+      title: 'New Conversation',
+      mode: targetMode,
+      messages: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    };
+    setConversations((prev) => [newConv, ...prev]);
+    setActiveConvId(newConv.id);
+    setAttachments([]);
+    setInputText('');
+    if (window.innerWidth < 768) setSidebarOpen(false);
+  };
+
+  // Switch Mode
+  const handleSelectMode = (modeId: ModeId) => {
+    setSelectedMode(modeId);
+    const modeConfig = AI_MODES.find((m) => m.id === modeId);
+    if (modeConfig?.defaultWebSearch && !settings.webSearchEnabled) {
+      handleUpdateSettings({ webSearchEnabled: true });
+      triggerToast('Research Mode enabled Live Google Search grounding');
+    }
+    if (activeConversation && activeConversation.messages.length === 0) {
+      setConversations((prev) =>
+        prev.map((c) => (c.id === activeConversation.id ? { ...c, mode: modeId } : c))
+      );
+    }
+  };
+
+  // Delete Conversation
+  const handleDeleteConversation = async (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setConversations((prev) => prev.filter((c) => c.id !== id));
+    if (activeConvId === id) {
+      const remaining = conversations.filter((c) => c.id !== id);
+      setActiveConvId(remaining[0]?.id || '');
+    }
+    if (db && user) {
+      try {
+        await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'conversations', id));
+      } catch (err) {
+        console.warn('Delete doc warning:', err);
+      }
+    }
+    triggerToast('Conversation deleted');
+  };
+
+  // Rename Conversation
+  const startRename = (conv: Conversation, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setRenamingId(conv.id);
+    setRenameDraft(conv.title);
+  };
+
+  const commitRename = async (id: string) => {
+    const clean = renameDraft.trim();
+    if (clean) {
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id === id) {
+            const updated = { ...c, title: clean, updatedAt: Date.now() };
+            saveConversationToCloud(updated);
+            return updated;
+          }
+          return c;
+        })
+      );
+    }
+    setRenamingId(null);
+  };
+
+  // Handle File & Image Upload
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length) return;
+
+    const newAttachments: Attachment[] = [];
+
+    for (const file of files) {
+      if (file.size > 12 * 1024 * 1024) {
+        triggerToast(`File "${file.name}" exceeds 12MB limit.`);
+        continue;
+      }
+
+      const isImage = file.type.startsWith('image/');
+      if (isImage) {
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as string);
+          reader.readAsDataURL(file);
+        });
+        const base64Data = dataUrl.split(',')[1];
+        newAttachments.push({
+          id: crypto.randomUUID(),
+          name: file.name,
+          mimeType: file.type,
+          size: file.size,
+          isImage: true,
+          base64Data,
+          previewUrl: dataUrl
+        });
+      } else {
+        // Read text/code/CSV/JSON/MD or extract readable strings from binary docs (PDF/DOCX/PPTX)
+        const textContent = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const raw = reader.result as string;
+            // Clean non-printable control chars if user uploaded binary PDF/DOCX
+            const cleaned = raw.replace(/[^\x09\x0A\x0D\x20-\x7E\u00A0-\uFFFF]/g, ' ').replace(/\s{3,}/g, '\n');
+            resolve(cleaned.slice(0, 28000));
+          };
+          reader.onerror = () => resolve('[Unable to decode file text]');
+          reader.readAsText(file);
+        });
+
+        newAttachments.push({
+          id: crypto.randomUUID(),
+          name: file.name,
+          mimeType: file.type || 'text/plain',
+          size: file.size,
+          isImage: false,
+          extractedText: textContent
+        });
+      }
+    }
+
+    setAttachments((prev) => [...prev, ...newAttachments]);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    triggerToast(`Attached ${newAttachments.length} file(s)`);
+  };
+
+  // Stop Generation
+  const handleStopGeneration = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    if (streamIntervalRef.current) {
+      window.clearInterval(streamIntervalRef.current);
+      streamIntervalRef.current = null;
+    }
+    setIsGenerating(false);
+  };
+
+  // Progressive Streaming Simulator for Smooth Token-by-Token Rendering
+  const streamTextIntoMessage = (
+    convId: string,
+    msgId: string,
+    fullText: string,
+    sources: GroundingSource[],
+    followUps: string[],
+    onComplete: (finalConv: Conversation) => void
+  ) => {
+    let cursor = 0;
+    const total = fullText.length;
+    const chunkSize = Math.max(4, Math.ceil(total / 95));
+
+    streamIntervalRef.current = window.setInterval(() => {
+      cursor = Math.min(total, cursor + chunkSize);
+      const slice = fullText.slice(0, cursor);
+      const done = cursor >= total;
+
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== convId) return c;
+          const updatedMsgs = c.messages.map((m) =>
+            m.id === msgId
+              ? {
+                  ...m,
+                  content: slice,
+                  sources: done ? sources : m.sources,
+                  followUps: done ? followUps : m.followUps
+                }
+              : m
+          );
+          const updatedConv = { ...c, messages: updatedMsgs, updatedAt: Date.now() };
+          if (done) {
+            onComplete(updatedConv);
+          }
+          return updatedConv;
+        })
+      );
+
+      if (done && streamIntervalRef.current) {
+        window.clearInterval(streamIntervalRef.current);
+        streamIntervalRef.current = null;
+        setIsGenerating(false);
+      }
+    }, 16);
+  };
+
+  // Core Send / Generate Function
+  const handleSendMessage = async (
+    overrideText?: string,
+    historyOverride?: ChatMessage[],
+    targetConvIdOverride?: string
+  ) => {
+    const promptText = (overrideText !== undefined ? overrideText : inputText).trim();
+    if ((!promptText && attachments.length === 0) || isGenerating) return;
+
+    let convId = targetConvIdOverride || activeConvId;
+    let baseConversation = conversations.find((c) => c.id === convId);
+
+    if (!baseConversation) {
+      const fresh: Conversation = {
+        id: crypto.randomUUID(),
+        title: promptText.slice(0, 42) || 'Document Analysis',
+        mode: selectedMode,
+        messages: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      };
+      convId = fresh.id;
+      baseConversation = fresh;
+      setConversations((prev) => [fresh, ...prev]);
+      setActiveConvId(fresh.id);
+    }
+
+    const currentAttachments = overrideText !== undefined ? [] : [...attachments];
+    const userMessage: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: 'user',
+      content: promptText || 'Please analyze the attached file(s).',
+      timestamp: Date.now(),
+      attachments: currentAttachments
+    };
+
+    const priorMessages = historyOverride !== undefined ? historyOverride : baseConversation.messages;
+    const updatedHistory = [...priorMessages, userMessage];
+
+    const autoTitle =
+      priorMessages.length === 0
+        ? (promptText || currentAttachments[0]?.name || 'New Analysis').slice(0, 44)
+        : baseConversation.title;
+
+    const assistantMsgId = crypto.randomUUID();
+    const placeholderAssistant: ChatMessage = {
+      id: assistantMsgId,
+      role: 'assistant',
+      content: '',
+      timestamp: Date.now(),
+      modelUsed: settings.model,
+      modeUsed: selectedMode
+    };
+
+    const optimisticConv: Conversation = {
+      ...baseConversation,
+      title: autoTitle,
+      mode: selectedMode,
+      messages: [...updatedHistory, placeholderAssistant],
+      updatedAt: Date.now()
+    };
+
+    setConversations((prev) =>
+      prev.map((c) => (c.id === convId ? optimisticConv : c))
+    );
+
+    if (overrideText === undefined) {
+      setInputText('');
+      setAttachments([]);
+    }
+    setIsGenerating(true);
+
+    const abortController = new AbortController();
+    abortControllerRef.current = abortController;
+
+    try {
+      const modeObj = AI_MODES.find((m) => m.id === selectedMode) || AI_MODES[0];
+      const styleInstruction = {
+        Concise: 'Keep your response concise, high-signal, and directly to the point.',
+        Balanced: 'Provide a clear, thorough, and well-structured response.',
+        Detailed: 'Provide an exhaustive, comprehensive deep-dive with examples and edge cases.',
+        Academic: 'Adopt a rigorous, scholarly tone with formal definitions and structured proofs/citations.'
+      }[settings.responseStyle];
+
+      const fullSystemPrompt = `${modeObj.systemPrompt}\n\nResponse Style: ${styleInstruction}\nPreferred Output Language: ${settings.language}.`;
+
+      let replyText = '';
+      let sources: GroundingSource[] = [];
+
+      if (settings.model === 'custom-openai') {
+        if (!settings.customApiKey) {
+          throw new Error(
+            'Custom OpenAI-compatible provider selected, but no API key is configured. Open Settings -> Modular AI Provider Routing to add your key, or switch to Gemini 3 Flash Preview.'
+          );
+        }
+        const openAiMessages = [
+          { role: 'system', content: fullSystemPrompt },
+          ...updatedHistory.map((m) => {
+            const docContext = (m.attachments || [])
+              .filter((a) => !a.isImage && a.extractedText)
+              .map((a) => `\n--- Attached File: ${a.name} ---\n${a.extractedText}`)
+              .join('\n');
+            return {
+              role: m.role,
+              content: `${m.content}${docContext}`
+            };
+          })
+        ];
+
+        const resp = await fetch(settings.customEndpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${settings.customApiKey}`
+          },
+          body: JSON.stringify({
+            model: settings.customModelName || 'gpt-4o',
+            messages: openAiMessages
+          }),
+          signal: abortController.signal
+        });
+
+        if (!resp.ok) {
+          const errBody = await resp.text();
+          throw new Error(`Custom Provider Error (${resp.status}): ${errBody}`);
+        }
+        const json = await resp.json();
+        replyText = json?.choices?.[0]?.message?.content || 'No response returned from custom endpoint.';
+      } else {
+        // Official Gemini API Call (gemini-3-flash-preview / gemini-2.5-pro)
+        const apiKey = '';
+        const modelName = settings.model || 'gemini-3-flash-preview';
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+
+        const contents = updatedHistory.map((msg) => {
+          const parts: any[] = [];
+          let combinedText = msg.content;
+
+          if (msg.attachments && msg.attachments.length > 0) {
+            for (const att of msg.attachments) {
+              if (att.isImage && att.base64Data) {
+                parts.push({
+                  inlineData: {
+                    mimeType: att.mimeType,
+                    data: att.base64Data
+                  }
+                });
+              } else if (att.extractedText) {
+                combinedText += `\n\n[Attached Document: ${att.name}]\n\`\`\`\n${att.extractedText}\n\`\`\``;
+              }
+            }
+          }
+
+          parts.unshift({ text: combinedText });
+          return {
+            role: msg.role === 'assistant' ? 'model' : 'user',
+            parts
+          };
+        });
+
+        const payload: any = {
+          contents,
+          systemInstruction: {
+            parts: [{ text: fullSystemPrompt }]
+          }
+        };
+
+        if (settings.webSearchEnabled || selectedMode === 'research') {
+          payload.tools = [{ google_search: {} }];
+        }
+
+        const result = await callGeminiWithRetry(apiUrl, payload, abortController.signal);
+        const candidate = result?.candidates?.[0];
+        replyText =
+          candidate?.content?.parts?.map((p: any) => p.text || '').join('') ||
+          'I encountered an empty response from the model. Please try rephrasing your prompt.';
+
+        const groundingChunks = candidate?.groundingMetadata?.groundingAttributions || [];
+        sources = groundingChunks
+          .map((attr: any) => ({
+            uri: attr?.web?.uri,
+            title: attr?.web?.title
+          }))
+          .filter((s: any) => s.uri && s.title);
+      }
+
+      // Generate smart follow-up chips in parallel if enabled
+      const followUps =
+        settings.autoFollowUps && settings.model !== 'custom-openai'
+          ? await generateFollowUpSuggestions(userMessage.content, replyText, '')
+          : [];
+
+      streamTextIntoMessage(
+        convId,
+        assistantMsgId,
+        replyText,
+        sources,
+        followUps,
+        (finalConv) => {
+          saveConversationToCloud(finalConv);
+        }
+      );
+    } catch (err: any) {
+      if (err.name === 'AbortError') {
+        setIsGenerating(false);
+        return;
+      }
+      const errorMessage = err?.message || 'Unexpected error communicating with AI model.';
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== convId) return c;
+          const updatedMsgs = c.messages.map((m) =>
+            m.id === assistantMsgId
+              ? { ...m, content: `**Generation Error:** ${errorMessage}`, isError: true }
+              : m
+          );
+          const failedConv = { ...c, messages: updatedMsgs, updatedAt: Date.now() };
+          saveConversationToCloud(failedConv);
+          return failedConv;
+        })
+      );
+      setIsGenerating(false);
+    }
+  };
+
+  // Regenerate Last Assistant Response
+  const handleRegenerate = (assistantIndex: number) => {
+    if (!activeConversation || isGenerating) return;
+    const priorHistory = activeConversation.messages.slice(0, assistantIndex);
+    const lastUserMsg = [...priorHistory].reverse().find((m) => m.role === 'user');
+    if (!lastUserMsg) return;
+    const historyBeforeUser = priorHistory.slice(0, priorHistory.length - 1);
+    handleSendMessage(lastUserMsg.content, historyBeforeUser, activeConversation.id);
+  };
+
+  // Edit Previous User Message & Re-run Branch
+  const handleSaveEditedUserMessage = (msgIndex: number) => {
+    if (!activeConversation || !editingDraft.trim() || isGenerating) return;
+    const historyBeforeEdited = activeConversation.messages.slice(0, msgIndex);
+    setEditingMessageId(null);
+    handleSendMessage(editingDraft.trim(), historyBeforeEdited, activeConversation.id);
+  };
+
+  // Export Response as Markdown
+  const handleDownloadResponse = (msg: ChatMessage) => {
+    const blob = new Blob([msg.content], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `omni-ai-response-${new Date(msg.timestamp).toISOString().slice(0, 10)}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    triggerToast('Downloaded response as Markdown (.md)');
+  };
+
+  // Copy Full Response
+  const handleCopyResponse = (msg: ChatMessage) => {
+    navigator.clipboard.writeText(msg.content);
+    setCopiedMsgId(msg.id);
+    setTimeout(() => setCopiedMsgId(null), 2000);
+  };
+
+  // Filtered Sidebar Conversations
+  const filteredConversations = useMemo(() => {
+    if (!searchQuery.trim()) return conversations;
+    const q = searchQuery.toLowerCase();
+    return conversations.filter(
+      (c) =>
+        c.title.toLowerCase().includes(q) ||
+        c.messages.some((m) => m.content.toLowerCase().includes(q))
+    );
+  }, [conversations, searchQuery]);
+
+  return (
+    <div
+      className={`flex h-screen w-full overflow-hidden transition-colors duration-200 ${
+        isDark ? 'bg-[#070a12] text-slate-100' : 'bg-slate-50 text-slate-900'
+      }`}
+    >
+      {/* Toast Notification */}
+      {toastMsg && (
+        <div className="fixed bottom-24 right-6 z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-medium shadow-xl border border-indigo-400/30 animate-fade-in">
+          <Sparkle className="w-3.5 h-3.5" />
+          <span>{toastMsg}</span>
+        </div>
+      )}
+
+      {/* Mobile Sidebar Backdrop */}
+      {sidebarOpen && (
+        <div
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-30 bg-black/60 backdrop-blur-xs md:hidden"
+        />
+      )}
+
+      {/* ====================================================================
+          LEFT COLLAPSIBLE SIDEBAR (HISTORY, SEARCH, MODES, ACCOUNT)
+         ==================================================================== */}
+      <aside
+        className={`fixed md:static inset-y-0 left-0 z-40 flex flex-col border-r transition-all duration-300 ease-in-out ${
+          sidebarOpen ? 'w-72 translate-x-0' : 'w-0 -translate-x-full md:w-0 md:overflow-hidden'
+        } ${
+          isDark
+            ? 'bg-[#0b0f1a]/95 border-slate-800/90 backdrop-blur-xl'
+            : 'bg-white/95 border-slate-200 backdrop-blur-xl'
+        }`}
+      >
+        {/* Brand Header */}
+        <div className="flex items-center justify-between px-4 py-4 border-b border-slate-800/40">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 via-purple-600 to-cyan-500 flex items-center justify-center shadow-lg shadow-indigo-500/25">
+              <Zap className="w-5 h-5 text-white" />
+            </div>
+            <div>
+              <div className="flex items-center gap-1.5">
+                <span className="font-extrabold tracking-tight text-base bg-gradient-to-r from-indigo-400 via-cyan-300 to-purple-400 bg-clip-text text-transparent">
+                  OMNI AI
+                </span>
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                  BEZOS
+                </span>
+              </div>
+              <p className={`text-[10px] tracking-wide ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                ENTERPRISE INTELLIGENCE
+              </p>
+            </div>
+          </div>
+
+          <button
+            onClick={() => setSidebarOpen(false)}
+            className={`p-1.5 rounded-lg transition-colors ${
+              isDark ? 'hover:bg-slate-800 text-slate-400' : 'hover:bg-slate-100 text-slate-600'
+            }`}
+            title="Collapse sidebar"
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* New Chat & Search */}
+        <div className="p-3 space-y-2.5">
+          <button
+            onClick={() => handleNewChat()}
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white font-semibold text-sm shadow-md shadow-indigo-600/20 transition-all active:scale-[0.99]"
+          >
+            <Plus className="w-4 h-4" />
+            <span>New Chat</span>
+          </button>
+
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search conversations..."
+              className={`w-full pl-8 pr-3 py-2 rounded-xl border text-xs outline-none transition-colors ${
+                isDark
+                  ? 'bg-slate-900/90 border-slate-800 text-slate-200 placeholder-slate-500 focus:border-indigo-500'
+                  : 'bg-slate-100 border-slate-200 text-slate-800 placeholder-slate-400 focus:border-indigo-500'
+              }`}
+            />
+          </div>
+        </div>
+
+        {/* Conversation History List */}
+        <div className="flex-1 overflow-y-auto px-3 py-1 space-y-1">
+          <div className="px-2 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            Recent Conversations ({filteredConversations.length})
+          </div>
+
+          {filteredConversations.length === 0 ? (
+            <div className="px-3 py-8 text-center text-xs text-slate-500">
+              {searchQuery ? 'No matching chats found.' : 'Start a new conversation to build your workspace history.'}
+            </div>
+          ) : (
+            filteredConversations.map((conv) => {
+              const isActive = conv.id === activeConvId;
+              const modeMeta = AI_MODES.find((m) => m.id === conv.mode) || AI_MODES[0];
+              const ModeIcon = modeMeta.icon;
+
+              return (
+                <div
+                  key={conv.id}
+                  onClick={() => {
+                    setActiveConvId(conv.id);
+                    setSelectedMode(conv.mode);
+                    if (window.innerWidth < 768) setSidebarOpen(false);
+                  }}
+                  className={`group flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl cursor-pointer text-xs transition-all ${
+                    isActive
+                      ? isDark
+                        ? 'bg-indigo-600/20 text-white border border-indigo-500/40'
+                        : 'bg-indigo-50 text-indigo-950 border border-indigo-200 font-medium'
+                      : isDark
+                      ? 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                      : 'text-slate-700 hover:bg-slate-100 border border-transparent'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <ModeIcon className={`w-3.5 h-3.5 shrink-0 ${modeMeta.accent}`} />
+                    {renamingId === conv.id ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={renameDraft}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitRename(conv.id);
+                          if (e.key === 'Escape') setRenamingId(null);
+                        }}
+                        onBlur={() => commitRename(conv.id)}
+                        className={`w-full px-1.5 py-0.5 rounded text-xs outline-none border ${
+                          isDark ? 'bg-slate-900 border-indigo-500 text-white' : 'bg-white border-indigo-500 text-slate-900'
+                        }`}
+                      />
+                    ) : (
+                      <span className="truncate">{conv.title}</span>
+                    )}
+                  </div>
+
+                  {renamingId !== conv.id && (
+                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                      <button
+                        onClick={(e) => startRename(conv, e)}
+                        className="p-1 rounded hover:bg-slate-700/50 text-slate-400 hover:text-slate-200"
+                        title="Rename"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                      </button>
+                      <button
+                        onClick={(e) => handleDeleteConversation(conv.id, e)}
+                        className="p-1 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
+                        title="Delete"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Bottom Architecture Blueprint & User Account Card */}
+        <div className={`p-3 border-t space-y-2 ${isDark ? 'border-slate-800/80' : 'border-slate-200'}`}>
+          <button
+            onClick={() => setIsArchModalOpen(true)}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl border text-xs font-medium transition-colors ${
+              isDark
+                ? 'bg-slate-900/80 border-slate-800 text-cyan-300 hover:bg-slate-800'
+                : 'bg-slate-100 border-slate-200 text-indigo-700 hover:bg-slate-200/70'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <Terminal className="w-3.5 h-3.5" />
+              Full-Stack Blueprint
+            </span>
+            <ArrowUpRight className="w-3.5 h-3.5 opacity-70" />
+          </button>
+
+          <div
+            onClick={() => setIsSettingsOpen(true)}
+            className={`flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition-colors ${
+              isDark ? 'hover:bg-slate-800/80' : 'hover:bg-slate-100'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-indigo-500 to-purple-500 flex items-center justify-center text-white font-bold text-xs shrink-0">
+                {settings.userName.slice(0, 2).toUpperCase()}
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold truncate">{settings.userName}</div>
+                <div className="text-[10px] text-emerald-400 flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                  {user ? 'Cloud Synced' : 'Pro Workspace'}
+                </div>
+              </div>
+            </div>
+            <Settings className="w-4 h-4 text-slate-400 shrink-0" />
+          </div>
+        </div>
+      </aside>
+
+      {/* ====================================================================
+          MAIN WORKSPACE AREA (HEADER BAR + MODE SELECTOR + STREAMING CHAT)
+         ==================================================================== */}
+      <main className="flex-1 flex flex-col min-w-0 h-full relative">
+        {/* Top Contextual Workspace Header */}
+        <header
+          className={`flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b z-20 ${
+            isDark
+              ? 'bg-[#0b0f1a]/85 border-slate-800/80 backdrop-blur-md'
+              : 'bg-white/85 border-slate-200 backdrop-blur-md'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {!sidebarOpen && (
+              <button
+                onClick={() => setSidebarOpen(true)}
+                className={`p-2 rounded-xl border transition-colors ${
+                  isDark
+                    ? 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+                title="Open sidebar"
+              >
+                <PanelLeft className="w-4 h-4" />
+              </button>
+            )}
+
+            {/* Model Selector Pill */}
+            <div className="relative">
+              <select
+                value={settings.model}
+                onChange={(e) => handleUpdateSettings({ model: e.target.value as any })}
+                className={`appearance-none pl-3 pr-8 py-1.5 rounded-xl border text-xs font-semibold outline-none cursor-pointer transition-colors ${
+                  isDark
+                    ? 'bg-slate-900 border-slate-700/80 text-slate-100 hover:border-indigo-500'
+                    : 'bg-slate-100 border-slate-300 text-slate-900 hover:border-indigo-500'
+                }`}
+              >
+                <option value="gemini-3-flash-preview">⚡ Gemini 3 Flash Preview (Fast)</option>
+                <option value="gemini-2.5-pro">🧠 Gemini 2.5 Pro (Deep Reasoning)</option>
+                <option value="custom-openai">🔌 Custom OpenAI-Compatible</option>
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none opacity-60" />
+            </div>
+
+            {/* Web Research Grounding Quick Toggle */}
+            <button
+              onClick={() => handleUpdateSettings({ webSearchEnabled: !settings.webSearchEnabled })}
+              className={`hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-all ${
+                settings.webSearchEnabled
+                  ? 'bg-blue-500/20 border-blue-500/40 text-blue-300 shadow-xs'
+                  : isDark
+                  ? 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                  : 'bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900'
+              }`}
+              title="Toggle Real-Time Google Search Grounding"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>Web Research: {settings.webSearchEnabled ? 'ON' : 'OFF'}</span>
+            </button>
+          </div>
+
+          {/* Right Controls: Style, Language, Theme, Settings */}
+          <div className="flex items-center gap-2">
+            <select
+              value={settings.responseStyle}
+              onChange={(e) => handleUpdateSettings({ responseStyle: e.target.value as any })}
+              aria-label="Response Style"
+              className={`hidden lg:block px-2.5 py-1.5 rounded-xl border text-xs font-medium outline-none cursor-pointer ${
+                isDark
+                  ? 'bg-slate-900 border-slate-800 text-slate-300'
+                  : 'bg-slate-100 border-slate-200 text-slate-700'
+              }`}
+            >
+              <option value="Concise">Style: Concise</option>
+              <option value="Balanced">Style: Balanced</option>
+              <option value="Detailed">Style: Detailed</option>
+              <option value="Academic">Style: Academic</option>
+            </select>
+
+            <select
+              value={settings.language}
+              onChange={(e) => handleUpdateSettings({ language: e.target.value })}
+              aria-label="Language"
+              className={`hidden md:block px-2.5 py-1.5 rounded-xl border text-xs font-medium outline-none cursor-pointer ${
+                isDark
+                  ? 'bg-slate-900 border-slate-800 text-slate-300'
+                  : 'bg-slate-100 border-slate-200 text-slate-700'
+              }`}
+            >
+              {LANGUAGES.map((l) => (
+                <option key={l} value={l}>
+                  {l}
+                </option>
+              ))}
+            </select>
+
+            <button
+              onClick={() => handleUpdateSettings({ theme: isDark ? 'light' : 'dark' })}
+              className={`p-2 rounded-xl border transition-colors ${
+                isDark
+                  ? 'bg-slate-900 border-slate-800 text-amber-300 hover:bg-slate-800'
+                  : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+              }`}
+              title={`Switch to ${isDark ? 'Light' : 'Dark'} Mode`}
+            >
+              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+
+            <button
+              onClick={() => setIsSettingsOpen(true)}
+              className={`p-2 rounded-xl border transition-colors ${
+                isDark
+                  ? 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                  : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+              }`}
+              title="Settings & Provider Configuration"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* 8 Specialized AI Modes Ribbon */}
+        <div
+          className={`flex items-center gap-1.5 px-4 py-2.5 border-b overflow-x-auto no-scrollbar ${
+            isDark ? 'bg-[#080c16] border-slate-800/60' : 'bg-slate-50/90 border-slate-200/80'
+          }`}
+        >
+          {AI_MODES.map((mode) => {
+            const Icon = mode.icon;
+            const active = selectedMode === mode.id;
+            return (
+              <button
+                key={mode.id}
+                onClick={() => handleSelectMode(mode.id)}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap border transition-all ${
+                  active
+                    ? isDark
+                      ? 'bg-indigo-600/25 border-indigo-500 text-white shadow-sm'
+                      : 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
+                    : isDark
+                    ? 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                    : 'bg-white border-slate-200 text-slate-600 hover:text-slate-900 hover:border-slate-300'
+                }`}
+              >
+                <Icon className={`w-3.5 h-3.5 ${active && !isDark ? 'text-white' : mode.accent}`} />
+                <span>{mode.shortName}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* ==================================================================
+            CHAT STREAM OR HERO WELCOME DASHBOARD
+           ================================================================== */}
+        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
+          <div className="max-w-4xl mx-auto">
+            {!activeConversation || activeConversation.messages.length === 0 ? (
+              /* Empty State Hero Dashboard */
+              <div className="py-6 sm:py-10 space-y-8">
+                <div className="text-center space-y-3 max-w-2xl mx-auto">
+                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-indigo-500/15 text-indigo-400 border border-indigo-500/30">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>OMNI AI • BEZOS INTELLIGENCE ENGINE v3.1</span>
+                  </div>
+                  <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight">
+                    How can I accelerate your{' '}
+                    <span className="bg-gradient-to-r from-indigo-400 via-cyan-400 to-purple-400 bg-clip-text text-transparent">
+                      {currentModeObj.shortName.toLowerCase()}
+                    </span>{' '}
+                    today?
+                  </h1>
+                  <p className={`text-sm sm:text-base ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                    {currentModeObj.description}
+                  </p>
+                </div>
+
+                {/* Starter Prompts for Active Mode */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {currentModeObj.starters.map((starter, idx) => (
+                    <button
+                      key={idx}
+                      onClick={() => handleSendMessage(starter.prompt)}
+                      className={`text-left p-4 rounded-2xl border transition-all group ${
+                        isDark
+                          ? 'bg-slate-900/70 border-slate-800 hover:border-indigo-500/60 hover:bg-slate-900'
+                          : 'bg-white border-slate-200 hover:border-indigo-400 hover:shadow-md'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-xs font-bold text-indigo-400">{starter.title}</span>
+                        <ArrowUpRight className="w-4 h-4 opacity-40 group-hover:opacity-100 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+                      </div>
+                      <p className={`text-xs leading-relaxed line-clamp-2 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                        {starter.prompt}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+
+                {/* All 8 Modes Capability Grid */}
+                <div className="pt-2">
+                  <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3 px-1">
+                    Specialized Intelligence Modules
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {AI_MODES.map((m) => {
+                      const Icon = m.icon;
+                      const active = selectedMode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          onClick={() => handleSelectMode(m.id)}
+                          className={`p-3 rounded-xl border text-left transition-all ${
+                            active
+                              ? 'border-indigo-500 bg-indigo-500/10'
+                              : isDark
+                              ? 'border-slate-800/80 bg-slate-900/40 hover:bg-slate-900'
+                              : 'border-slate-200 bg-white hover:bg-slate-50'
+                          }`}
+                        >
+                          <Icon className={`w-4 h-4 mb-2 ${m.accent}`} />
+                          <div className="text-xs font-bold truncate">{m.name}</div>
+                          <div className="text-[11px] opacity-65 line-clamp-1 mt-0.5">{m.description}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              /* Active Conversation Message Feed */
+              <div className="space-y-6 pb-4">
+                {activeConversation.messages.map((msg, idx) => {
+                  const isUser = msg.role === 'user';
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`flex gap-3.5 ${isUser ? 'justify-end' : 'justify-start'}`}
+                    >
+                      {!isUser && (
+                        <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center text-white shrink-0 mt-1 shadow-md">
+                          <Bot className="w-4 h-4" />
+                        </div>
+                      )}
+
+                      <div
+                        className={`max-w-[88%] sm:max-w-[82%] space-y-2 ${
+                          isUser ? 'items-end' : 'items-start'
+                        }`}
+                      >
+                        {/* Attachments Preview */}
+                        {msg.attachments && msg.attachments.length > 0 && (
+                          <div className="flex flex-wrap gap-2 justify-end">
+                            {msg.attachments.map((att) => (
+                              <div
+                                key={att.id}
+                                className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs ${
+                                  isDark
+                                    ? 'bg-slate-900 border-slate-700 text-slate-200'
+                                    : 'bg-white border-slate-300 text-slate-800'
+                                }`}
+                              >
+                                {att.isImage && att.previewUrl ? (
+                                  <img
+                                    src={att.previewUrl}
+                                    alt={att.name}
+                                    className="w-8 h-8 rounded object-cover"
+                                  />
+                                ) : (
+                                  <FileText className="w-4 h-4 text-cyan-400" />
+                                )}
+                                <span className="truncate max-w-[160px] font-medium">{att.name}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Message Bubble */}
+                        {isUser ? (
+                          <div className="group relative">
+                            {editingMessageId === msg.id ? (
+                              <div
+                                className={`p-3 rounded-2xl border space-y-2 min-w-[280px] sm:min-w-[400px] ${
+                                  isDark ? 'bg-slate-900 border-indigo-500' : 'bg-white border-indigo-500'
+                                }`}
+                              >
+                                <textarea
+                                  value={editingDraft}
+                                  onChange={(e) => setEditingDraft(e.target.value)}
+                                  rows={3}
+                                  className="w-full bg-transparent text-sm outline-none resize-none"
+                                />
+                                <div className="flex justify-end gap-2">
+                                  <button
+                                    onClick={() => setEditingMessageId(null)}
+                                    className="px-3 py-1 rounded-lg text-xs border border-slate-600/40"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    onClick={() => handleSaveEditedUserMessage(idx)}
+                                    className="px-3 py-1 rounded-lg text-xs bg-indigo-600 text-white font-semibold"
+                                  >
+                                    Save & Submit
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex items-start gap-2">
+                                <button
+                                  onClick={() => {
+                                    setEditingMessageId(msg.id);
+                                    setEditingDraft(msg.content);
+                                  }}
+                                  className="opacity-0 group-hover:opacity-100 p-1.5 rounded-lg text-slate-400 hover:text-indigo-400 transition-opacity mt-1"
+                                  title="Edit message & branch"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <div className="px-4 py-3 rounded-2xl rounded-tr-sm bg-gradient-to-r from-indigo-600 to-blue-600 text-white text-sm leading-relaxed shadow-md whitespace-pre-wrap">
+                                  {msg.content}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div
+                            className={`px-5 py-4 rounded-2xl rounded-tl-sm border ${
+                              msg.isError
+                                ? 'bg-rose-950/30 border-rose-500/40 text-rose-200'
+                                : isDark
+                                ? 'bg-slate-900/80 border-slate-800/90 text-slate-100'
+                                : 'bg-white border-slate-200 text-slate-900 shadow-xs'
+                            }`}
+                          >
+                            {msg.content ? (
+                              <MarkdownRenderer content={msg.content} isDark={isDark} />
+                            ) : (
+                              <div className="flex items-center gap-2 text-xs text-indigo-400 py-1">
+                                <span className="w-2 h-2 rounded-full bg-indigo-400 animate-bounce" />
+                                <span className="w-2 h-2 rounded-full bg-cyan-400 animate-bounce [animation-delay:150ms]" />
+                                <span className="w-2 h-2 rounded-full bg-purple-400 animate-bounce [animation-delay:300ms]" />
+                                <span className="ml-1 font-medium">OMNI AI is synthesizing...</span>
+                              </div>
+                            )}
+
+                            {/* Grounding Sources Citations */}
+                            {msg.sources && msg.sources.length > 0 && (
+                              <div className="mt-4 pt-3 border-t border-slate-700/40">
+                                <div className="text-[11px] font-semibold uppercase tracking-wider text-blue-400 mb-2 flex items-center gap-1.5">
+                                  <Globe className="w-3 h-3" />
+                                  Verified Web Sources
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {msg.sources.slice(0, 5).map((src, sIdx) => (
+                                    <a
+                                      key={sIdx}
+                                      href={src.uri}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] border transition-colors ${
+                                        isDark
+                                          ? 'bg-slate-950 border-slate-800 text-cyan-300 hover:border-cyan-500/50'
+                                          : 'bg-slate-50 border-slate-200 text-blue-700 hover:border-blue-400'
+                                      }`}
+                                    >
+                                      <span className="truncate max-w-[180px]">{src.title}</span>
+                                      <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                    </a>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Interactive Action Toolbar */}
+                            {msg.content && !isGenerating && (
+                              <div className="mt-3 pt-2.5 border-t border-slate-700/30 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    onClick={() => handleCopyResponse(msg)}
+                                    className="flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-slate-700/30 hover:text-slate-200 transition-colors"
+                                    title="Copy response"
+                                  >
+                                    {copiedMsgId === msg.id ? (
+                                      <>
+                                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                        <span className="text-emerald-400">Copied</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-3.5 h-3.5" />
+                                        <span>Copy</span>
+                                      </>
+                                    )}
+                                  </button>
+
+                                  <button
+                                    onClick={() => handleRegenerate(idx)}
+                                    className="flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-slate-700/30 hover:text-slate-200 transition-colors"
+                                    title="Regenerate response"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    <span>Regenerate</span>
+                                  </button>
+
+                                  <button
+                                    onClick={() => handleDownloadResponse(msg)}
+                                    className="flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-slate-700/30 hover:text-slate-200 transition-colors"
+                                    title="Download as Markdown"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span>Export .md</span>
+                                  </button>
+                                </div>
+
+                                <span className="text-[10px] font-mono opacity-60">
+                                  {msg.modelUsed || settings.model}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Dynamic Suggested Follow-Up Chips */}
+                        {!isUser && msg.followUps && msg.followUps.length > 0 && idx === activeConversation.messages.length - 1 && !isGenerating && (
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            {msg.followUps.map((q, qIdx) => (
+                              <button
+                                key={qIdx}
+                                onClick={() => handleSendMessage(q)}
+                                className={`text-left text-xs px-3 py-1.5 rounded-xl border transition-all flex items-center gap-1.5 ${
+                                  isDark
+                                    ? 'bg-indigo-500/10 border-indigo-500/30 text-indigo-300 hover:bg-indigo-500/20'
+                                    : 'bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100'
+                                }`}
+                              >
+                                <Sparkles className="w-3 h-3 shrink-0" />
+                                <span>{q}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                <div ref={messagesEndRef} />
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* ==================================================================
+            BOTTOM MULTIMODAL COMPOSER BAR
+           ================================================================== */}
+        <div
+          className={`px-4 sm:px-6 py-3.5 border-t ${
+            isDark
+              ? 'bg-[#0b0f1a]/95 border-slate-800/80 backdrop-blur-xl'
+              : 'bg-white/95 border-slate-200 backdrop-blur-xl'
+          }`}
+        >
+          <div className="max-w-4xl mx-auto space-y-2">
+            {/* Attached Files Staging Strip */}
+            {attachments.length > 0 && (
+              <div className="flex flex-wrap gap-2 pb-1">
+                {attachments.map((att) => (
+                  <div
+                    key={att.id}
+                    className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs ${
+                      isDark
+                        ? 'bg-slate-900 border-indigo-500/40 text-slate-200'
+                        : 'bg-indigo-50 border-indigo-200 text-slate-800'
+                    }`}
+                  >
+                    {att.isImage && att.previewUrl ? (
+                      <img src={att.previewUrl} alt={att.name} className="w-6 h-6 rounded object-cover" />
+                    ) : (
+                      <FileText className="w-3.5 h-3.5 text-indigo-400" />
+                    )}
+                    <span className="truncate max-w-[160px] font-medium">{att.name}</span>
+                    <button
+                      onClick={() => setAttachments((prev) => prev.filter((a) => a.id !== att.id))}
+                      className="text-slate-400 hover:text-rose-400"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Input Box Container */}
+            <div
+              className={`flex items-end gap-2 p-2 rounded-2xl border transition-all ${
+                isDark
+                  ? 'bg-slate-900/90 border-slate-700/80 focus-within:border-indigo-500 shadow-lg'
+                  : 'bg-slate-50 border-slate-300 focus-within:border-indigo-500 shadow-sm'
+              }`}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="image/*,.txt,.md,.json,.csv,.js,.ts,.tsx,.py,.html,.css,.pdf,.docx,.pptx"
+                onChange={handleFileUpload}
+                className="hidden"
+              />
+
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                className={`p-2.5 rounded-xl transition-colors shrink-0 ${
+                  isDark
+                    ? 'hover:bg-slate-800 text-slate-400 hover:text-cyan-400'
+                    : 'hover:bg-slate-200 text-slate-600 hover:text-indigo-600'
+                }`}
+                title="Attach Images, PDF, DOCX, PPTX, TXT, CSV, or Code files"
+              >
+                <Paperclip className="w-4 h-4" />
+              </button>
+
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={inputText}
+                onChange={(e) => setInputText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSendMessage();
+                  }
+                }}
+                placeholder={`Ask ${currentModeObj.name} anything... (Shift+Enter for new line)`}
+                className="flex-1 max-h-40 py-2 px-1 bg-transparent text-sm outline-none resize-none leading-relaxed"
+              />
+
+              {isGenerating ? (
+                <button
+                  onClick={handleStopGeneration}
+                  className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-md transition-all shrink-0"
+                  title="Stop generation"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  <span>Stop</span>
+                </button>
+              ) : (
+                <button
+                  onClick={() => handleSendMessage()}
+                  disabled={!inputText.trim() && attachments.length === 0}
+                  className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-md transition-all shrink-0"
+                >
+                  <span>Send</span>
+                  <Send className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between px-1 text-[11px] opacity-60">
+              <span>
+                Mode: <strong>{currentModeObj.name}</strong> • Supports Vision, Code, Math & Document Analysis
+              </span>
+              <span className="hidden sm:inline">OMNI AI (BEZOS AI) • Enterprise Architecture</span>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      {/* Modals */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        settings={settings}
+        onUpdateSettings={handleUpdateSettings}
+        user={user}
+      />
+
+      <ArchitectureModal
+        isOpen={isArchModalOpen}
+        onClose={() => setIsArchModalOpen(false)}
+        isDark={isDark}
+      />
+    </div>
+  );
+}
